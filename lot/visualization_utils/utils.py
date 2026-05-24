@@ -11,6 +11,8 @@ from scipy.interpolate import interp1d
 from sklearn.manifold import TSNE
 from tqdm import tqdm
 
+from ..calculate import normalize_trace
+
 
 def adjust_color(base_color, factor):
     """
@@ -95,7 +97,10 @@ def load_data(thoughts_file: str = "None"):
     assert os.path.exists(thoughts_file) 
     trial_data = json.load(open(thoughts_file, 'r'))
     answer_gt_short = trial_data["answer_gt_short"]
-    trial_thoughts = trial_data["trial_thoughts"] # (thoughts, answer, binary_label) for each chain (i.e., each trial)
+    trial_thoughts = [
+        normalize_trace(trace, trace_id=idx)
+        for idx, trace in enumerate(trial_data["trial_thoughts"])
+    ] # normalized trace dicts
     pkl_path = thoughts_file.replace(".json", f".pkl")
     pkl_path = pkl_path.replace("thoughts/", "distance_matrix/")  
     assert os.path.exists(pkl_path)
@@ -104,8 +109,8 @@ def load_data(thoughts_file: str = "None"):
     # prepare the color of each chain for visualization
     #######################################
     chain_color = []
-    for [_, answer, binary_label] in trial_thoughts:
-        if binary_label == True:
+    for trace in trial_thoughts:
+        if trace["correctness"] == True:
             chain_color.append("green") # the final answer is correct
         else:
             chain_color.append("red") # the final answer is wrong
@@ -113,11 +118,11 @@ def load_data(thoughts_file: str = "None"):
     # parse thoughts
     #######################################
     num_chains = len(trial_thoughts)
-    num_thoughts_each_chain = [len(thoughts) for [thoughts, answer, binary_label] in trial_thoughts]
-    all_answers = [answer for [thoughts, answer, binary_label] in trial_thoughts]
+    num_thoughts_each_chain = [len(trace["thoughts"]) for trace in trial_thoughts]
+    all_answers = [trace["pred"] for trace in trial_thoughts]
     all_thoughts = []
-    for [thoughts, answer, binary_label] in trial_thoughts:
-        all_thoughts += thoughts
+    for trace in trial_thoughts:
+        all_thoughts += trace["thoughts"]
     all_thoughts = np.array(all_thoughts)
     num_all_thoughts = len(all_thoughts)
 
@@ -289,7 +294,10 @@ def process_single_thought_file(thoughts_file: str = "None",
     answers = trial_data["answers"]
     answer_gt_full = trial_data["answer_gt_full"]
     answer_gt_short = trial_data["answer_gt_short"]
-    trial_thoughts = trial_data["trial_thoughts"]
+    trial_thoughts = [
+        normalize_trace(trace, trace_id=idx)
+        for idx, trace in enumerate(trial_data["trial_thoughts"])
+    ]
     pkl_path = thoughts_file.replace(".json", f".pkl")
     pkl_path = pkl_path.replace("thoughts/", "distance_matrix/")  
     assert os.path.exists(pkl_path)
@@ -300,7 +308,8 @@ def process_single_thought_file(thoughts_file: str = "None",
     chain_color = []
     labels = []
     chain_corr = []
-    for [_, answer, binary_label] in trial_thoughts:
+    for trace in trial_thoughts:
+        binary_label = trace["correctness"]
         if binary_label == True:
             chain_color.append("green")
             chain_corr.append(binary_label)
@@ -312,11 +321,11 @@ def process_single_thought_file(thoughts_file: str = "None",
     # parse thoughts
     #######################################
     num_chains = len(trial_thoughts)
-    num_thoughts_each_chain = [len(thoughts) for [thoughts, answer, binary_label] in trial_thoughts]
-    all_answers = [answer for [thoughts, answer, binary_label] in trial_thoughts]
+    num_thoughts_each_chain = [len(trace["thoughts"]) for trace in trial_thoughts]
+    all_answers = [trace["pred"] for trace in trial_thoughts]
     all_thoughts = []
-    for [thoughts, answer, binary_label] in trial_thoughts:
-        all_thoughts += thoughts
+    for trace in trial_thoughts:
+        all_thoughts += trace["thoughts"]
     all_thoughts = np.array(all_thoughts)
     num_all_thoughts = len(all_thoughts)
     anchors = [model_input] + answers # question and answers

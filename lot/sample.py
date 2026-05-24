@@ -18,7 +18,9 @@ def sample_with_lot(
     num_samples: int = 10,
     start_index: int = 0,
     end_index: Optional[int] = None,
-    save_root: str = "exp-data"
+    save_root: str = "exp-data",
+    overwrite: bool = False,
+    debug: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, float]]:
     """
     Sample reasoning traces from a dataset using a specified algorithm.
@@ -62,7 +64,7 @@ def sample_with_lot(
         # Check if file already exists
         save_dir = os.path.join(save_root, dataset.dataset_name, "thoughts")
         save_path = os.path.join(save_dir, f"{model_name_short}--{method}--{dataset.dataset_name}--{i}.json")
-        if os.path.exists(save_path):
+        if os.path.exists(save_path) and not overwrite and not debug:
             print(f"==> Skip: {save_path} (already exists)")
             continue
         
@@ -85,7 +87,7 @@ def sample_with_lot(
         start_time = time.time()
         correct_cnt = 0
         
-        for _ in range(num_samples):
+        for trace_id in range(num_samples):
             # Do reasoning using the algorithm
             if isinstance(algorithm, Prompt):
                 # For Prompt algorithm, use do_reasoning method
@@ -112,7 +114,13 @@ def sample_with_lot(
             if correctness:
                 correct_cnt += 1
             
-            trial_thoughts.append([thoughts, pred, correctness])
+            trial_thoughts.append({
+                "trace_id": trace_id,
+                "thoughts": thoughts,
+                "raw_response": response,
+                "pred": pred,
+                "correctness": correctness,
+            })
         
         end_time = time.time()
         print(f"==> Time consumed: {end_time - start_time:.2f}s")
@@ -122,7 +130,12 @@ def sample_with_lot(
         answer_full_list = []
         if hasattr(dataset, 'get_answers') and callable(getattr(dataset, 'get_answers')):
             answer_full_list = dataset.get_answers(i)
-        elif hasattr(example, 'options') and isinstance(example['options'], list):
+        elif (
+            "options" in example
+            and isinstance(example["options"], list)
+            and example["options"]
+            and gt not in ["A", "B", "C", "D", "E"]
+        ):
             # If options are directly available in the example
             answer_full_list = [f"Answer is: {opt}" for opt in example['options']]
         else:
@@ -196,7 +209,9 @@ def sample(
     options_field: str = "options",
     question_field: str = "question",
     local: bool = False,
-    local_api_key: str = "token-abc123"
+    local_api_key: str = "token-abc123",
+    overwrite: bool = False,
+    debug: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, float]]:
     """
     Main function to run the sampling process.
@@ -254,11 +269,11 @@ def sample(
     
     for i in range(start_index, min(end_index, len(dataset))):
         save_path = os.path.join(save_dir, f"{model_name_short}--{method}--{dataset_name}--{i}.json")
-        if not os.path.exists(save_path):
+        if not os.path.exists(save_path) or overwrite or debug:
             all_files_exist = False
             break
     
-    if all_files_exist:
+    if all_files_exist and not overwrite and not debug:
         print(f"==> Skip: All files already exist")
         return None, None
 
@@ -294,7 +309,9 @@ def sample(
         num_samples=num_samples,
         start_index=start_index,
         end_index=end_index,
-        save_root=save_root
+        save_root=save_root,
+        overwrite=overwrite,
+        debug=debug,
     )
     
     # Print metrics

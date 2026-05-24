@@ -9,6 +9,7 @@ import os
 from typing import Dict, List, Tuple, Any
 from tqdm import tqdm
 
+from ..calculate import normalize_trace
 from .utils import process_chain_points, split_list
 
 
@@ -536,12 +537,15 @@ def load_landscape_data(
             trial_data = json.load(f)
         
         # Extract the required fields from the trial data
-        trial_thoughts = trial_data["trial_thoughts"]
-        all_answers = [answer for _, answer, _ in trial_thoughts]
+        trial_thoughts = [
+            normalize_trace(trace, trace_id=idx)
+            for idx, trace in enumerate(trial_data["trial_thoughts"])
+        ]
+        all_answers = [trace["pred"] for trace in trial_thoughts]
         answer_gt_short = trial_data["answer_gt_short"]
         
         # Calculate num_thoughts_each_chain
-        num_thoughts_each_chain = [len(thoughts) for thoughts, _, _ in trial_thoughts]
+        num_thoughts_each_chain = [len(trace["thoughts"]) for trace in trial_thoughts]
         num_chains = len(trial_thoughts)
         num_all_thoughts = sum(num_thoughts_each_chain)
         

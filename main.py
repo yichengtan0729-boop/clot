@@ -1,9 +1,42 @@
-import os
 import sys
 from typing import Optional
-from fire import Fire
+try:
+    from fire import Fire
+except ModuleNotFoundError:
+    def _coerce_cli_value(value):
+        if isinstance(value, str):
+            lowered = value.lower()
+            if lowered in {"true", "false"}:
+                return lowered == "true"
+            try:
+                return int(value)
+            except ValueError:
+                try:
+                    return float(value)
+                except ValueError:
+                    return value
+        return value
 
-from lot import sample, calculate, plot
+    def Fire(component):
+        kwargs = {}
+        args = sys.argv[1:]
+        idx = 0
+        while idx < len(args):
+            arg = args[idx]
+            if arg.startswith("--"):
+                key = arg[2:].replace("-", "_")
+                if idx + 1 < len(args) and not args[idx + 1].startswith("--"):
+                    kwargs[key] = _coerce_cli_value(args[idx + 1])
+                    idx += 2
+                else:
+                    kwargs[key] = True
+                    idx += 1
+            elif "task" not in kwargs:
+                kwargs["task"] = arg
+                idx += 1
+            else:
+                idx += 1
+        return component(**kwargs)
 
 def main(
     task: str = 'all',
@@ -24,6 +57,11 @@ def main(
     local_api_key: str = "token-abc123",
     options_field: str = "options",
     question_field: str = "question",
+    replacement_mode: str = "adversarial",
+    num_regen: int = 1,
+    repair_threshold: float = 0.05,
+    overwrite: bool = False,
+    debug: bool = False,
     **kwargs
 ):
     """
@@ -55,7 +93,7 @@ def main(
         print("Landscape of Thoughts (lot) - A tool for visualizing LLM reasoning processes\n")
         print("Usage: lot [OPTIONS] [ARGS]...\n")
         print("Options:")
-        print("  --task TEXT               Task to perform: 'sample', 'calculate', 'plot', or 'all'")
+        print("  --task TEXT               Task: sample, calculate, plot, all, causal, causal_plot, repair, evaluate, all_causal")
         print("  --model_name TEXT         Name of the model to use")
         print("  --port INTEGER            Port for the API server")
         print("  --dataset_name TEXT       Name of the dataset to use")
@@ -73,9 +111,14 @@ def main(
         print("  --local_api_key TEXT      API key for local server")
         print("  --options_field TEXT      Field name for the options in the dataset")
         print("  --question_field TEXT     Field name for the question in the dataset")
+        print("  --replacement_mode TEXT   Causal replacement mode (adversarial, neutral, shuffle, empty)")
+        print("  --num_regen INTEGER       Prefix regeneration count for causal stability")
+        print("  --repair_threshold FLOAT  Harmfulness threshold for causal repair")
+        print("  --overwrite               Recompute existing output files")
+        print("  --debug                   Run debug paths with cheap deterministic scoring where supported")
         print("  --help                    Show this help message and exit")
         return True
-    
+
     # Print received arguments for debugging
     print(f"RECEIVED ARGUMENTS:")
     print(f"==> task: {task}")
@@ -87,13 +130,28 @@ def main(
     print(f"==> start_index: {start_index}")
     print(f"==> end_index: {end_index}")
     print(f"==> save_root: {save_root}")
+    print(f"==> replacement_mode: {replacement_mode}")
+    print(f"==> num_regen: {num_regen}")
+    print(f"==> repair_threshold: {repair_threshold}")
+    print(f"==> overwrite: {overwrite}")
+    print(f"==> debug: {debug}")
     if kwargs:
         print("==> Additional arguments:")
         for key, value in kwargs.items():
             print(f"====> {key}: {value}")
     
     # Validate task
-    valid_tasks = ['sample', 'calculate', 'plot', 'all']
+    valid_tasks = [
+        'sample',
+        'calculate',
+        'plot',
+        'all',
+        'causal',
+        'causal_plot',
+        'repair',
+        'evaluate',
+        'all_causal',
+    ]
     if task not in valid_tasks:
         raise ValueError(f"Invalid task: {task}. Must be one of {valid_tasks}")
     
@@ -107,14 +165,26 @@ def main(
         'end_index': end_index,
         'save_root': save_root,
         'local': local,
-        'local_api_key': local_api_key
+        'local_api_key': local_api_key,
+        'overwrite': overwrite,
+        'debug': debug,
     }
     
     # Add any additional kwargs passed from command line
     common_kwargs.update(kwargs)
     
     # Run the specified task(s)
-    if task == 'sample' or task == 'all':
+    run_sample = task in {'sample', 'all', 'all_causal'}
+    run_calculate = task in {'calculate', 'all', 'all_causal'}
+    run_plot = task in {'plot', 'all'}
+    run_causal = task in {'causal', 'all_causal'}
+    run_causal_plot = task in {'causal_plot', 'all_causal'}
+    run_repair = task in {'repair', 'all_causal'}
+    run_evaluate = task in {'evaluate', 'all_causal'}
+
+    if run_sample:
+        from lot import sample
+
         print("="*50)
         print("RUNNING SAMPLING TASK")
         print("="*50)
@@ -132,17 +202,27 @@ def main(
         
         sample(**sample_kwargs)
     
-    if task == 'calculate' or task == 'all':
+    if run_calculate:
+        from lot import calculate
+
         print("="*50)
         print("RUNNING CALCULATION TASK")
         print("="*50)
         
         # Use common arguments for calculate task
         calculate_kwargs = common_kwargs.copy()
+        calculate_kwargs.update({
+            'port': port,
+            'max_tokens': max_tokens,
+            'options_field': options_field,
+            'question_field': question_field,
+        })
         
         calculate(**calculate_kwargs)
     
-    if task == 'plot' or task == 'all':
+    if run_plot:
+        from lot import plot
+
         print("="*50)
         print("RUNNING PLOTTING TASK")
         print("="*50)
@@ -161,6 +241,84 @@ def main(
         }
         
         plot(**plot_kwargs)
+
+    if run_causal:
+        from lot import causal_calculate
+
+        print("="*50)
+        print("RUNNING CAUSAL SCORING TASK")
+        print("="*50)
+
+        causal_kwargs = common_kwargs.copy()
+        causal_kwargs.update({
+            'port': port,
+            'max_tokens': max_tokens,
+            'answer_field': kwargs.get('answer_field', 'correct'),
+            'options_field': options_field,
+            'question_field': question_field,
+            'replacement_mode': replacement_mode,
+            'num_regen': num_regen,
+        })
+        causal_calculate(**causal_kwargs)
+
+    if run_causal_plot:
+        from lot import causal_plot
+
+        print("="*50)
+        print("RUNNING CAUSAL PLOTTING TASK")
+        print("="*50)
+
+        causal_plot_kwargs = {
+            'model_name': model_name,
+            'dataset_name': dataset_name,
+            'method': method,
+            'plot_type': plot_type,
+            'save_root': save_root,
+            'output_dir': output_dir,
+            'start_index': start_index,
+            'end_index': end_index,
+            'include_lot_landscape': True,
+            'overwrite': overwrite,
+            'debug': debug,
+        }
+        causal_plot(**causal_plot_kwargs)
+
+    if run_repair:
+        from lot import causal_repair
+
+        print("="*50)
+        print("RUNNING CAUSAL REPAIR TASK")
+        print("="*50)
+
+        repair_kwargs = common_kwargs.copy()
+        repair_kwargs.update({
+            'port': port,
+            'max_tokens': max_tokens,
+            'answer_field': kwargs.get('answer_field', 'correct'),
+            'options_field': options_field,
+            'question_field': question_field,
+            'repair_threshold': repair_threshold,
+        })
+        causal_repair(**repair_kwargs)
+
+    if run_evaluate:
+        from lot import causal_evaluate
+
+        print("="*50)
+        print("RUNNING CAUSAL EVALUATION TASK")
+        print("="*50)
+
+        evaluate_kwargs = {
+            'model_name': model_name,
+            'dataset_name': dataset_name,
+            'method': method,
+            'start_index': start_index,
+            'end_index': end_index,
+            'save_root': save_root,
+            'overwrite': True,
+            'debug': debug,
+        }
+        causal_evaluate(**evaluate_kwargs)
     
     print("="*50)
     print("ALL TASKS COMPLETED")

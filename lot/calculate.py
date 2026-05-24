@@ -3,18 +3,23 @@ import os
 import time
 import pickle as pkl
 import numpy as np
-from typing import Dict, Optional, List, Tuple
+from typing import Any, Dict, Optional, List
 
-from .models import opensource_API_models
 from .datasets import load_dataset
+from .causal.features import normalize_trace as normalize_trace_record
 
 from tqdm import tqdm
+
+
+def normalize_trace(trace: Any, trace_id: int = 0) -> Dict[str, Any]:
+    """Normalize old list traces and new dict traces for distance calculation."""
+    return normalize_trace_record(trace, trace_id=trace_id)
 
 def get_distance_matrix(
     model,
     model_input: str,
     answers: List[str],
-    trial_thoughts: List[Tuple[List[str], str, bool]],
+    trial_thoughts: List[Any],
     default_distance: int = 10,
     debug: bool = False,
 ) -> np.ndarray:
@@ -32,12 +37,14 @@ def get_distance_matrix(
     Returns:
         np.ndarray: The distance matrix of size (num_all_thoughts+num_anchors, num_anchors)
     """
+    normalized_traces = [normalize_trace(trace, trace_id=i) for i, trace in enumerate(trial_thoughts)]
+
     # parse thoughts
-    num_thoughts_each_chain = [len(thoughts) for [thoughts, _, _] in trial_thoughts]
-    all_answers = [answer for [thoughts, answer, _] in trial_thoughts]
+    num_thoughts_each_chain = [len(trace["thoughts"]) for trace in normalized_traces]
+    all_answers = [trace["pred"] for trace in normalized_traces]
     all_thoughts = []
-    for [thoughts, _, _] in trial_thoughts:
-        all_thoughts += thoughts
+    for trace in normalized_traces:
+        all_thoughts += trace["thoughts"]
     
     all_thoughts = np.array(all_thoughts)
     num_all_thoughts = len(all_thoughts)
@@ -52,9 +59,9 @@ def get_distance_matrix(
     distance_matrix = np.ones((num_all_thoughts+num_anchors, num_anchors)) * default_distance
     
     # calculate the distance matrix
-    for chain_idx in tqdm(range(len(trial_thoughts)), ncols=50, desc="Processing chains"):
+    for chain_idx in tqdm(range(len(normalized_traces)), ncols=50, desc="Processing chains"):
         # prepare
-        thoughts, _, _ = trial_thoughts[chain_idx]
+        thoughts = normalized_traces[chain_idx]["thoughts"]
         start_idx, end_idx = sum(num_thoughts_each_chain[:chain_idx]), sum(num_thoughts_each_chain[:chain_idx+1])
         num_thoughts = num_thoughts_each_chain[chain_idx]
         
@@ -103,7 +110,8 @@ def calculate_with_lot(
     end_index: Optional[int] = None,
     default_distance: int = 10,
     debug: bool = False,
-    save_root: str = "exp-data"
+    save_root: str = "exp-data",
+    overwrite: bool = False,
 ) -> Dict[int, np.ndarray]:
     """
     Calculate distance matrices for reasoning traces from a dataset.
@@ -155,7 +163,7 @@ def calculate_with_lot(
         save_path = os.path.join(save_root, dataset.dataset_name, "distance_matrix", f"{model_name}--{method}--{dataset.dataset_name}--{i}.pkl")
         os.makedirs(os.path.dirname(save_path), exist_ok=True)
         
-        if os.path.exists(save_path) and not debug:
+        if os.path.exists(save_path) and not debug and not overwrite:
             print(f"==> Distance matrix exists: {save_path}")
             with open(save_path, 'rb') as f:
                 distance_matrices[i] = pkl.load(f)
@@ -201,6 +209,7 @@ def calculate(
     question_field: str = "question",
     local: bool = False,
     local_api_key: str = "token-abc123",
+    overwrite: bool = False,
 ) -> Dict[int, np.ndarray]:
     """
     Main function to calculate distance matrices for reasoning traces.
@@ -244,15 +253,17 @@ def calculate(
     all_files_exist = True
     for i in range(start_index, min(end_index, len(dataset))):
         save_path = os.path.join(save_dir, f"{model_name_short}--{method}--{dataset_name}--{i}.pkl")
-        if not os.path.exists(save_path):
+        if not os.path.exists(save_path) or overwrite or debug:
             all_files_exist = False
             break
     
-    if all_files_exist:
+    if all_files_exist and not overwrite and not debug:
         print(f"==> Skip: All files already exist")
         return None, None
 
     # Initialize model
+    from .models import opensource_API_models
+
     model = opensource_API_models(model=model_name, max_tokens=max_tokens, port=port, local=local, local_api_key=local_api_key)
     
     # Calculate distance matrices
@@ -264,7 +275,8 @@ def calculate(
         end_index=end_index,
         default_distance=default_distance,
         debug=debug,
-        save_root=save_root
+        save_root=save_root,
+        overwrite=overwrite,
     )
     
     print(f"==> Processed {len(distance_matrices)} examples")
